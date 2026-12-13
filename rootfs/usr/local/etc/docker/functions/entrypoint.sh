@@ -645,7 +645,15 @@ __symlink() {
   [ "$from" = "$to" ] && return 0
   __rm "$from"
   [ -d "${from%/*}" ] || mkdir -p "${from%/*}" 2>/dev/null
-  ln -sf "$to" "$from" && [ "$DEBUGGER" = "on" ] && echo "Created symlink: $from -> $to"
+  # Debug echo is decoupled from the return value on purpose — under
+  # set -eo pipefail, a bare "[ "$DEBUGGER" = on ] && echo" tail made this
+  # function return 1 (aborting the whole entrypoint) whenever the symlink
+  # succeeded but DEBUGGER was unset, since that's the normal/default case
+  if ln -sf "$to" "$from"; then
+    [ "$DEBUGGER" = "on" ] && echo "Created symlink: $from -> $to"
+    return 0
+  fi
+  return 1
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __file_copy() {

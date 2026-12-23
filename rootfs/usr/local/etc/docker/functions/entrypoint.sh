@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202607271325-git
+##@Version           :  202612230654-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  LICENSE.md
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, Sep 03, 2023 01:40 EDT
 # @@File             :  docker-entrypoint
 # @@Description      :  functions for my docker containers
-# @@Changelog        :  fix __setup_mta calling __symlink with from/to swapped, which no-op'd the symlink and broke msmtp/ssmtp/postfix config on container start
+# @@Changelog        :  fix restart, set -e and BusyBox failures in the entrypoint functions
 # @@TODO             :  Refactor code
 # @@Other            :
 # @@Resource         :
@@ -19,6 +19,9 @@
 # @@Template         :  functions/docker-entrypoint
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# script variables
+VERSION="202612230654-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # setup debugging - https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html
 if [ -f "/config/.debug" ] && [ -z "$DEBUGGER_OPTIONS" ]; then
@@ -36,6 +39,7 @@ __remove_extra_spaces() { sed -E 's/  +/ /g; s|^ ||'; }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __log_debug() {
   [ "$DEBUGGER" = "on" ] && echo "[DEBUG] $*" >&2
+  return 0
 }
 __log_info() {
   echo "[INFO] $*"
@@ -77,7 +81,7 @@ __rm() {
   fi
   return 0
 }
-__grep_test() { grep -sh "$1" "$2" 2>/dev/null | grep -qwF "${3:-$1}"; }
+__grep_test() { grep -sh -- "$1" "$2" 2>/dev/null | grep -qwF -- "${3:-$1}"; }
 __netstat() {
   command -v netstat &>/dev/null || {
     [ "$DEBUGGER" = "on" ] && echo "Warning: netstat command not found" >&2
@@ -89,7 +93,7 @@ __cd() {
   [ -d "$1" ] || mkdir -p "$1" 2>/dev/null || return 1
   builtin cd "$1" || return 1
 }
-__is_in_file() { [ -e "$2" ] && grep -Rsq "$1" "$2" 2>/dev/null; }
+__is_in_file() { [ -e "$2" ] && grep -Rsq -- "$1" "$2" 2>/dev/null; }
 __curl() { curl -q -sfI --max-time 3 -k -o /dev/null "$@" 2>/dev/null || return 10; }
 __find() {
   local result
@@ -102,16 +106,26 @@ __find() {
   printf '%s\n' "$result"
 }
 __pcheck() {
-  command -v pgrep &>/dev/null && pgrep -x "$1" &>/dev/null || return 10
+  if command -v pgrep &>/dev/null && pgrep -x "$1" &>/dev/null; then
+    return 0
+  fi
+  return 10
 }
-__file_exists_with_content() { [ -n "$1" ] && [ -f "$1" ] && [ -s "$1" ] || return 2; }
+__file_exists_with_content() {
+  if [ -n "$1" ] && [ -f "$1" ] && [ -s "$1" ]; then
+    return 0
+  fi
+  return 2
+}
 __sed() { sed -i "s|$1|$2|g" "$3" 2>/dev/null || return 1; }
 __ps() {
   command -v ps &>/dev/null || return 10
-  ps "$@" 2>/dev/null | sed 's|:||g' | grep -Fw " ${1:-$SERVICE_NAME}$" || return 10
+  ps "$@" 2>/dev/null | sed 's|:||g' | grep -Fw -- " ${1:-$SERVICE_NAME}$" || return 10
 }
 __is_dir_empty() {
-  [ -n "$1" ] && [ -d "$1" ] || return 1
+  if [ -z "$1" ] || [ ! -d "$1" ]; then
+    return 1
+  fi
   [ -z "$(ls -A "$1" 2>/dev/null)" ]
 }
 __get_ip6() {
@@ -138,7 +152,7 @@ __pgrep() {
   while [ $count -ge 0 ]; do
     pgrep -x "$srvc" &>/dev/null && return 0
     pgrep -f "$srvc" &>/dev/null && return 0
-    ps -eo comm 2>/dev/null | grep -qxF "$srvc" && return 0
+    ps -eo comm 2>/dev/null | grep -qxF -- "$srvc" && return 0
     [ $count -gt 0 ] && sleep 1
     count=$((count - 1))
   done
@@ -166,7 +180,7 @@ __is_running() {
   if command -v pgrep &>/dev/null; then
     pgrep -f "$pat" &>/dev/null
   else
-    ps -eo args 2>/dev/null | grep -v grep | grep -Eq "$pat"
+    ps -eo args 2>/dev/null | grep -v -- grep | grep -Eq -- "$pat"
   fi
 }
 __get_pid() {
@@ -186,8 +200,8 @@ __get_pid() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __format_variables() {
   local input="${*//,/ }"
-  [ -z "$input" ] && return 0
-  printf '%s\n' $input | sort -Ru | tr '\n' ' '
+  [[ "$input" =~ [^[:space:]] ]] || return 0
+  printf '%s\n' $input | sort -u | tr '\n' ' '
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __clean_variables() {
@@ -196,6 +210,7 @@ __clean_variables() {
   var="${var%"${var##*[![:space:]]}"}"
   while [[ $var == *"  "* ]]; do var="${var//  / }"; done
   [ -n "$var" ] && printf '%s' "$var"
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __no_exit() {
@@ -205,13 +220,13 @@ __no_exit() {
   local failed_services=""
   local failure_count=0
 
-  # only return early if the recorded PID is still alive; a leftover
-  # pid file from a prior container life (docker restart) would otherwise
-  # cause us to exit instead of entering the monitor loop.
+  # only return early if the recorded PID is a running monitor; PIDs repeat
+  # after a docker restart, so a leftover pid file can name this very process
+  # or an unrelated one, and being alive proves nothing.
   if [ -f "/run/.no_exit.pid" ]; then
     local no_exit_pid
     no_exit_pid=$(<"/run/.no_exit.pid") 2>/dev/null
-    if [ -n "$no_exit_pid" ] && kill -0 "$no_exit_pid" 2>/dev/null; then
+    if [ -n "$no_exit_pid" ] && grep -qa -- "no_exit" "/proc/$no_exit_pid/cmdline" 2>/dev/null; then
       return 0
     fi
     rm -f /run/.no_exit.pid 2>/dev/null || true
@@ -256,6 +271,7 @@ __trim() {
   var="${var%"${var##*[![:space:]]}"}"
   while [[ $var == *"  "* ]]; do var="${var//  / }"; done
   [ -n "$var" ] && printf '%s' "$var"
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __banner() {
@@ -290,6 +306,7 @@ __find_php_ini() {
   local f
   f=$(find -L '/etc' -maxdepth 4 -name 'php.ini' 2>/dev/null | head -n1)
   [ -n "$f" ] && printf '%s\n' "${f%/php.ini}"
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __find_nginx_conf() {
@@ -330,7 +347,7 @@ __find_mongodb_conf() {
   find -L '/etc/mongodb' '/etc' -maxdepth 4 -type f \( -name 'mongod.conf' -o -name 'mongodb.conf' \) 2>/dev/null | head -n1
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-__random_password() { tr -dc '0-9a-zA-Z' < /dev/urandom | head -c${1:-16} && echo ""; }
+__random_password() { { tr -dc '0-9a-zA-Z' </dev/urandom | head -c"${1:-16}"; } || true; echo ""; }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __init_working_dir() {
   # get service name
@@ -344,9 +361,15 @@ __init_working_dir() {
   [ "$home" = "/root" ] && home="/tmp/$service_name"
   [ -z "$home" ] && home="${workdir:-/tmp/$service_name}"
   # Change to working directory
-  [ -n "$WORK_DIR" ] && [ -n "$EXEC_CMD_BIN" ] && workdir="$WORK_DIR"
-  [ -z "$WORK_DIR" ] && [ "$HOME" = "/root" ] && [ "$RUNAS_USER" != "root" ] && [ "$PWD" != "/tmp" ] && home="${workdir:-$home}"
-  [ -z "$WORK_DIR" ] && [ "$HOME" = "/root" ] && [ "$SERVICE_USER" != "root" ] && [ "$PWD" != "/tmp" ] && home="${workdir:-$home}"
+  if [ -n "$WORK_DIR" ] && [ -n "$EXEC_CMD_BIN" ]; then
+    workdir="$WORK_DIR"
+  fi
+  if [ -z "$WORK_DIR" ] && [ "$HOME" = "/root" ] && [ "$RUNAS_USER" != "root" ] && [ "$PWD" != "/tmp" ]; then
+    home="${workdir:-$home}"
+  fi
+  if [ -z "$WORK_DIR" ] && [ "$HOME" = "/root" ] && [ "$SERVICE_USER" != "root" ] && [ "$PWD" != "/tmp" ]; then
+    home="${workdir:-$home}"
+  fi
   # create needed directories
   if [ -n "$home" ]; then
     if [ ! -d "$home" ]; then
@@ -400,7 +423,7 @@ __update_ssl_certs() {
     mkdir -p /etc/ssl
     [ -f "$SSL_CA" ] && cp -Rf "$SSL_CA" "/etc/ssl/$SSL_CA"
     [ -f "$SSL_KEY" ] && cp -Rf "$SSL_KEY" "/etc/ssl/$SSL_KEY"
-    [ -f "$SSL_CERT" ] && cp -Rf "$SSL_CERT" "/etc/ssl/$SSL_CERT"
+    if [ -f "$SSL_CERT" ]; then cp -Rf "$SSL_CERT" "/etc/ssl/$SSL_CERT"; fi
   fi
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -600,7 +623,10 @@ __cron() {
   else
     interval="300"
   fi
-  [ $# -eq 0 ] && echo "Usage: cron [interval] [command]" && exit 1
+  if [ $# -eq 0 ]; then
+    echo "Usage: cron [interval] [command]"
+    exit 1
+  fi
   local command="$*"
   bin="${CRON_NAME:-$1}"; bin="${bin##*/}"
   trap 'retVal=$?;[ -f "/run/cron/$bin.run" ] && rm -Rf "/run/cron/$bin.run";[ -f "/run/cron/$bin.pid" ] && rm -Rf "/run/cron/$bin.pid";exit ${retVal:-0}' SIGINT ERR EXIT
@@ -690,7 +716,7 @@ __file_copy() {
 __generate_random_uids() {
   local set_random_uid=$((100 + RANDOM % 900))
   while :; do
-    if grep -shq "x:.*:$set_random_uid:" "/etc/group" && ! grep -shq "x:$set_random_uid:.*:" "/etc/passwd"; then
+    if grep -shq -- "x:.*:$set_random_uid:" "/etc/group" && ! grep -shq -- "x:$set_random_uid:.*:" "/etc/passwd"; then
       set_random_uid=$((set_random_uid + 1))
     else
       echo "$set_random_uid"
@@ -735,7 +761,7 @@ __setup_directories() {
     if [ -n "$application_files" ] && [ ! -e "$application_files" ]; then
       touch "$application_files" 2>/dev/null
       chmod -Rf 777 "$application_files" 2>/dev/null
-      [ "$DEBUGGER" = "on" ] && echo "Created file $application_files"
+      [ "$DEBUGGER" = "on" ] && echo "Created file $application_files" || true
     fi
   done
 }
@@ -744,23 +770,26 @@ __setup_directories() {
 __fix_permissions() {
   change_user="${1:-${SERVICE_USER:-root}}"
   change_group="${2:-${SERVICE_GROUP:-$change_user}}"
-  [ -n "$RUNAS_USER" ] && [ "$RUNAS_USER" != "root" ] && change_user="$RUNAS_USER" && change_group="$change_user"
+  if [ -n "$RUNAS_USER" ] && [ "$RUNAS_USER" != "root" ]; then
+    change_user="$RUNAS_USER"
+    change_group="$change_user"
+  fi
   if [ -n "$change_user" ]; then
-    if grep -shq "^$change_user:" "/etc/passwd"; then
+    if grep -shq -- "^$change_user:" "/etc/passwd"; then
       for permissions in $ADD_APPLICATION_DIRS $APPLICATION_DIRS; do
         if [ -n "$permissions" ] && [ -e "$permissions" ]; then
           chown -Rf "$change_user" "$permissions" 2>/dev/null
-          [ "$DEBUGGER" = "on" ] && echo "Changed ownership of $permissions to $change_user"
+          [ "$DEBUGGER" = "on" ] && echo "Changed ownership of $permissions to $change_user" || true
         fi
       done
     fi
   fi
   if [ -n "$change_group" ]; then
-    if grep -shq "^$change_group:" "/etc/group"; then
+    if grep -shq -- "^$change_group:" "/etc/group"; then
       for permissions in $ADD_APPLICATION_DIRS $APPLICATION_DIRS; do
         if [ -n "$permissions" ] && [ -e "$permissions" ]; then
           chgrp -Rf "$change_group" "$permissions" 2>/dev/null
-          [ "$DEBUGGER" = "on" ] && echo "Changed group of $permissions to $change_group"
+          [ "$DEBUGGER" = "on" ] && echo "Changed group of $permissions to $change_group" || true
         fi
       done
     fi
@@ -817,7 +846,7 @@ __set_user_group_id() {
     return 0
   fi
   # Nothing to do if the user does not exist yet
-  if ! grep -shq "^$set_user:" "/etc/passwd" "/etc/group"; then
+  if ! grep -shq -- "^$set_user:" "/etc/passwd" "/etc/group"; then
     return 0
   fi
   set_uid="$(__get_uid "$set_user" || echo "$set_uid")"
@@ -849,7 +878,7 @@ __create_service_user() {
     return 0
   fi
   # Ensure log directory exists
-  [ -d "$(dirname "$log_file")" ] || mkdir -p "$(dirname "$log_file")" 2>/dev/null
+  [ -d "${log_file%/*}" ] || mkdir -p "${log_file%/*}" 2>/dev/null
   # Validate user/group name format (alphanumeric, underscore, hyphen; must start with letter or underscore)
   if [ -n "$create_user" ] && [[ ! "$create_user" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
     echo "Error: Invalid username format '$create_user' - must start with letter/underscore, contain only lowercase alphanumeric, underscore, or hyphen" >&2
@@ -860,7 +889,7 @@ __create_service_user() {
     return 1
   fi
   # Check if user and group already exist
-  if grep -shq "^$create_user:" "/etc/passwd" && grep -shq "^$create_group:" "/etc/group"; then
+  if grep -shq -- "^$create_user:" "/etc/passwd" && grep -shq -- "^$create_group:" "/etc/group"; then
     return 0
   fi
   # Override with RUNAS_USER if specified and not root
@@ -906,7 +935,7 @@ __create_service_user() {
     if ! groupadd --force --system -g "$create_gid" "$create_group" 2>&1 | tee -a "$log_file"; then
       echo "Error: Failed to create group '$create_group'" >&2
       exitStatus=$((exitStatus + 1))
-    elif ! grep -shq "^$create_group:" "/etc/group"; then
+    elif ! grep -shq -- "^$create_group:" "/etc/group"; then
       echo "Error: Group '$create_group' not found in /etc/group after creation" >&2
       exitStatus=$((exitStatus + 1))
     fi
@@ -917,7 +946,7 @@ __create_service_user() {
     if ! useradd --system --uid "$create_uid" --gid "$create_group" --comment "Account for $create_user" --home-dir "$create_home_dir" --shell /bin/false "$create_user" 2>&1 | tee -a "$log_file"; then
       echo "Error: Failed to create user '$create_user'" >&2
       exitStatus=$((exitStatus + 1))
-    elif ! grep -shq "^$create_user:" "/etc/passwd"; then
+    elif ! grep -shq -- "^$create_user:" "/etc/passwd"; then
       echo "Error: User '$create_user' not found in /etc/passwd after creation" >&2
       exitStatus=$((exitStatus + 1))
     fi
@@ -941,7 +970,7 @@ __create_service_user() {
         echo "$create_user ALL=(ALL)   NOPASSWD: ALL" >"/etc/sudoers.d/$create_user" 2>/dev/null || echo "Warning: Failed to create sudoers file for '$create_user'" >&2
         chmod 0440 "/etc/sudoers.d/$create_user" 2>/dev/null
       fi
-    elif [ -f "/etc/sudoers" ] && ! grep -qs "^$create_user " "/etc/sudoers"; then
+    elif [ -f "/etc/sudoers" ] && ! grep -qs -- "^$create_user " "/etc/sudoers"; then
       echo "$create_user ALL=(ALL)   NOPASSWD: ALL" >>"/etc/sudoers" 2>/dev/null || echo "Warning: Failed to add '$create_user' to sudoers" >&2
     fi
     SERVICE_UID="$create_uid"
@@ -967,7 +996,7 @@ __create_env_file() {
   local sample_file="/usr/local/etc/docker/env/default.sample"
   [ -f "$sample_file" ] || return 0
   for create_env in "/usr/local/etc/docker/env/default.sh" "${envFile[@]}"; do
-    dir="$(dirname "$create_env")"
+    dir="${create_env%/*}"
     [ -d "$dir" ] || mkdir -p "$dir"
     if [ -n "$create_env" ] && [ ! -f "$create_env" ]; then
       cp -f "$sample_file" "$create_env"
@@ -1081,7 +1110,7 @@ __start_init_scripts() {
                   __service_banner "✅" "Service $service started successfully -" "PID: ${retPID} ($found_process)"
                 elif [ -f "$expected_pid_file" ]; then
                   # No running process but PID file exists - verify PID is valid
-                  file_pid=$(cat "$expected_pid_file" 2>/dev/null)
+                  file_pid=$(<"$expected_pid_file" 2>/dev/null)
                   if [ -n "$file_pid" ] && kill -0 "$file_pid" 2>/dev/null; then
                     initStatus="0"
                     __service_banner "✅" "Service $service started successfully -" "PID: $file_pid (from file)"
@@ -1133,6 +1162,10 @@ __setup_mta() {
   # Check for an installed MTA binary — directories alone cannot be trusted because
   # /etc/postfix ships in some base images (casjaysdev/alpine) even without postfix.
   command -v msmtp &>/dev/null || command -v ssmtp &>/dev/null || command -v postfix &>/dev/null || return 0
+  if [ -z "$HOSTNAME" ]; then
+    echo "ERROR: HOSTNAME must be set before configuring a mail relay" >&2
+    return 1
+  fi
   local exitCode=0
   # Extract server and port only when EMAIL_RELAY contains a colon
   local relay_server="" relay_port=""
@@ -1142,7 +1175,7 @@ __setup_mta() {
   else
     relay_server="$EMAIL_RELAY"
   fi
-  local local_hostname="${FULL_DOMAIN_NAME:-}"
+  local local_hostname="${FULL_DOMAIN_NAME:-${SERVER_HOSTNAME:-$HOSTNAME}}"
   local account_user="${SERVER_ADMIN//@*/}"
   local account_domain="${EMAIL_DOMAIN//*@/}"
   # Default to port 25 — plain SMTP, no cert validation required
@@ -1155,7 +1188,10 @@ __setup_mta() {
   # Port 25 is plain SMTP — no TLS; anything else defaults to TLS on
   local relay_use_tls="Yes"
   local relay_smtp_tls="yes"
-  [ "$relay_port" = "25" ] && relay_use_tls="No" && relay_smtp_tls="no"
+  if [ "$relay_port" = "25" ]; then
+    relay_use_tls="No"
+    relay_smtp_tls="no"
+  fi
   ################# msmtp relay setup
   if command -v msmtp &>/dev/null; then
     [ -d "/config/msmtp" ] || mkdir -p "/config/msmtp"
@@ -1183,6 +1219,12 @@ EOF
       # and creates "from" (etc) as a symlink to it — arguments were reversed here
       __symlink "/etc/msmtprc" "/config/msmtp/msmtprc"
       __initialize_replace_variables "/etc/msmtprc"
+      if grep -Eq '^[[:space:]]*host[[:space:]]*$' "/config/msmtp/msmtprc"; then
+        sed -i -E "s|^[[:space:]]*host[[:space:]]*$|host ${relay_server:-172.17.0.1}|" "/config/msmtp/msmtprc"
+      fi
+      if grep -Eq '^[[:space:]]*from[[:space:]]*$' "/config/msmtp/msmtprc"; then
+        sed -i -E "s|^[[:space:]]*from[[:space:]]*$|from ${account_user:-root}@${account_domain:-$HOSTNAME}|" "/config/msmtp/msmtprc"
+      fi
       chmod 600 "/etc/msmtprc" 2>/dev/null || true
       # sendmail compat symlink
       if [ ! -e "/usr/sbin/sendmail" ] && command -v msmtp &>/dev/null; then
@@ -1195,14 +1237,13 @@ EOF
   elif command -v ssmtp &>/dev/null; then
     [ -d "/config/ssmtp" ] || mkdir -p "/config/ssmtp"
     [ -f "/etc/ssmtp/ssmtp.conf" ] && __rm "/etc/ssmtp/ssmtp.conf"
-    symlink_files="$(__find_file_relative "/config/ssmtp")"
     if [ ! -f "/config/ssmtp/ssmtp.conf" ]; then
       cat >"/config/ssmtp/ssmtp.conf" <<EOF
 # ssmtp configuration.
 root=${account_user:-root}@${account_domain:-$HOSTNAME}
 mailhub=${relay_server:-172.17.0.1}:$relay_port
 rewriteDomain=$local_hostname
-hostname=$local_hostname
+hostname=$HOSTNAME
 TLS_CA_FILE=/etc/ssl/certs/ca-certificates.crt
 UseTLS=${relay_use_tls}
 UseSTARTTLS=No
@@ -1213,6 +1254,9 @@ FromLineOverride=yes
 
 EOF
     fi
+    # Computed after config creation so a fresh /config/ssmtp still picks up
+    # the just-created ssmtp.conf instead of symlinking nothing on first run
+    symlink_files="$(__find_file_relative "/config/ssmtp")"
     if [ -f "/config/ssmtp/ssmtp.conf" ]; then
       # __symlink(from, to) requires the "to" (config) side to already exist
       # and creates "from" (etc) as a symlink to it — arguments were reversed here
@@ -1220,6 +1264,15 @@ EOF
         __symlink "/etc/ssmtp/$file" "/config/ssmtp/$file"
         __initialize_replace_variables "/etc/ssmtp/$file"
       done
+      if grep -Eq '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
+        sed -i -E "s|^[[:space:]]*hostname[[:space:]]*=[[:space:]]*$|hostname=$HOSTNAME|" "/config/ssmtp/ssmtp.conf"
+      fi
+      if ! grep -Eq '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/ssmtp/ssmtp.conf"; then
+        printf 'hostname=%s\n' "$HOSTNAME" >>"/config/ssmtp/ssmtp.conf"
+      fi
+      if grep -Eq '^[[:space:]]*rewriteDomain[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
+        sed -i -E "s|^[[:space:]]*rewriteDomain[[:space:]]*=[[:space:]]*$|rewriteDomain=$local_hostname|" "/config/ssmtp/ssmtp.conf"
+      fi
       if [ -f "/etc/ssmtp/revaliases" ] && [ ! -f "/config/ssmtp/revaliases" ]; then
         mv -f "/etc/ssmtp/revaliases" "/config/ssmtp/revaliases"
         __symlink "/etc/ssmtp/revaliases" "/config/ssmtp/revaliases"
@@ -1237,7 +1290,6 @@ EOF
     [ -d "/etc/postfix" ] || mkdir -p "/etc/postfix"
     [ -d "/config/postfix" ] || mkdir -p "/config/postfix"
     [ -f "/etc/postfix/main.cf" ] && __rm "/etc/postfix/main.cf"
-    symlink_files="$(__find_file_relative "/config/postfix")"
     if [ ! -f "/config/postfix/main.cf" ]; then
       cat >"/config/postfix/main.cf" <<EOF
 # postfix configuration.
@@ -1261,11 +1313,14 @@ smtpd_tls_exclude_ciphers = aNULL, eNULL, EXPORT, DES, RC4, MD5, PSK, aECDH, EDH
 smtpd_relay_restrictions = permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination
 append_dot_mydomain = yes
 myorigin = $local_hostname
-myhostname = $local_hostname
-relayhost = [$relay_server]:$relay_port
+myhostname = $HOSTNAME
+relayhost = [${relay_server:-172.17.0.1}]:$relay_port
 
 EOF
     fi
+    # Computed after config creation so a fresh /config/postfix still picks
+    # up the just-created main.cf instead of symlinking nothing on first run
+    symlink_files="$(__find_file_relative "/config/postfix")"
     if [ -d "/config/postfix" ]; then
       # __symlink(from, to) requires the "to" (config) side to already exist
       # and creates "from" (etc) as a symlink to it — arguments were reversed here
@@ -1273,6 +1328,10 @@ EOF
         __symlink "/etc/postfix/$f" "/config/postfix/$f"
       done
       __initialize_replace_variables "/etc/postfix"
+      # Repair persisted configs created while every container hostname value was empty.
+      if ! grep -Eq '^[[:space:]]*myhostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/postfix/main.cf"; then
+        postconf -c /config/postfix -e "myhostname = $HOSTNAME"
+      fi
       touch "/config/postfix/aliases" "/config/postfix/mynetworks" "/config/postfix/transport"
       touch "/config/postfix/mydomains.pcre" "/config/postfix/mydomains" "/config/postfix/virtual"
       postmap "/config/postfix/aliases" "/config/postfix/mynetworks" "/config/postfix/transport" &>/dev/null
@@ -1408,7 +1467,7 @@ __initialize_system_etc() {
       [ -f "$etc_file" ] && __rm "$etc_file"
       __symlink "$etc_file" "$conf_file"
       __initialize_replace_variables "$conf_file" "$etc_file"
-      [ -e "/data/$f" ] && __initialize_replace_variables "/data/$f"
+      if [ -e "/data/$f" ]; then __initialize_replace_variables "/data/$f"; fi
     done
   fi
 }
@@ -1493,7 +1552,13 @@ __initialize_ssl_certs() {
       __create_ssl_cert
     fi
   fi
-  type update-ca-certificates &>/dev/null && update-ca-certificates &>/dev/null
+  # Explicit return so a missing update-ca-certificates binary (common on
+  # minimal images) never becomes this function's return value — under
+  # set -eo pipefail that would abort the caller when this is called bare
+  if type update-ca-certificates &>/dev/null; then
+    update-ca-certificates &>/dev/null
+  fi
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __start_php_dev_server() {
@@ -1577,10 +1642,16 @@ __backup() {
   [ -d "/config" ] && dirs+=("/config")
   [ -d "$logDir" ] || mkdir -p "$logDir"
   [ -d "$backup_dir" ] || mkdir -p "$backup_dir"
-  [ "${#dirs[@]}" -eq 0 ] && echo "BACKUP_DIR is unset" >&2 && return 1
-  [ -f "$pidFile" ] && echo "A backup job is already running" >&2 && return 1
+  if [ "${#dirs[@]}" -eq 0 ]; then
+    echo "BACKUP_DIR is unset" >&2
+    return 1
+  fi
+  if [ -f "$pidFile" ]; then
+    echo "A backup job is already running" >&2
+    return 1
+  fi
   echo "$$" >"$pidFile"
-  trap "rm -f '$pidFile'" EXIT INT TERM
+  trap 'rm -f /run/.backup.pid' EXIT INT TERM
   echo "Starting backup in $(date)" >>"$logDir/$CONTAINER_NAME"
   local tar_excludes=()
   for excl in $backup_exclude; do

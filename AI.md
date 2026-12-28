@@ -400,8 +400,9 @@ Without the `; \` the export is a no-op and `apt-get` may prompt interactively.
 
 ## Scripted package installation
 
-Package transactions in image builds must not wait for interactive input. Use the
-native manager's scripted options:
+Package installation must be unattended and use the documented noninteractive
+behavior of the package manager provided by the target image. Verify the exact
+option for that manager and version. Common examples are:
 
 | Manager | Install command |
 |---------|-----------------|
@@ -421,16 +422,18 @@ Alpine `apk` is noninteractive by default. If the image has `/etc/apk/interactiv
 and that enables prompts, use the noninteractive option supported by that apk
 version; current apk uses `--interactive=no`.
 
-The prompt flags do not guarantee clean package configuration files. The source
-tree and final image must contain no package-manager backup files, including
+Noninteractive options do not prevent every package manager from creating
+configuration backup or replacement files. No package-created backup or
+replacement file may remain in the source tree or final image. Examples include
 `.rpmnew`, `.rpmsave`, `.rpmorig`, `.dpkg-new`, `.dpkg-old`, `.dpkg-dist`,
 `.dpkg-bak`, `.ucf-new`, `.ucf-old`, `.ucf-dist`, `.pacnew`, `.pacsave`,
-`.pacorig`, or `.apk-new`. Keep desired package configuration in repository-owned
-source files and avoid editing package-owned configuration before a package
-transaction. If a transaction creates a backup, inspect it, merge any required
-settings into the repository-owned configuration, validate the result, then
-remove the backup. The package and final-image checks must fail if any listed
-backup file remains; never delete one blindly.
+`.pacorig`, and `.apk-new`; this list is not exhaustive. Keep desired package
+configuration in repository-owned source files and avoid editing package-owned
+configuration before a package transaction. If a transaction creates any such
+file, inspect it, merge required settings into the repository-owned
+configuration, validate the result, then remove the temporary file. Checks must
+fail if any package-created backup or replacement file remains, not only the
+named examples; never delete one blindly.
 
 ## Template resolution order
 
@@ -1077,6 +1080,8 @@ come from `gen-dockerfile actions`.
 ## Syntax gates
 
 Every unit of work must pass all applicable local verification gates before commit, regardless of task type or files changed. Fix failures and rerun the affected gates until they pass; CI being absent or filtered never waives local verification.
+A project built from this template is incomplete until every applicable requirement in this AI.md is implemented, every specified test and validation gate passes, and every applicable final checklist item is complete. A failed test or gate blocks commit. Never delete, skip, weaken, or bypass a test or gate just to make it pass; fix the implementation or a demonstrated defect in the test/spec while preserving the intended coverage. Commit only after all required checks and checklist items pass.
+
 
 Every touched script must pass before commit:
 

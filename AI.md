@@ -36,6 +36,21 @@ This file defines the standards that procedure enforces.
 
 # PART 0: CRITICAL RULES
 
+## Project scope and path base
+
+This specification governs only the repository that contains this `AI.md`.
+For a Git checkout, `{project_dir}` is the Git top-level from
+`git rev-parse --show-toplevel`; without Git metadata, it is the directory
+containing `AI.md`. Repository source files, generator inputs, and maintenance
+checks stay inside that boundary unless the user names an external destination.
+
+A path such as `../../myotherproject/repo` or `/usr/bin/myscript` outside
+`{project_dir}` is not subject to this repository's layout, naming, contents, or
+validation rules; a mismatch there is not a defect in this repo. Do not inspect,
+edit, or reconcile an outside path solely to make it agree. Host and container
+paths in Dockerfile or runtime contracts remain image behavior and do not extend
+the repository's source scope.
+
 ## Repository Rename
 
 **When the user says to rename the project or repository, or to move it to another organization, the AI changes everything in the files and on the remote, and never moves or renames the local directory.** Moving a directory out from under a running session or process breaks it, so only the user does that.
@@ -71,8 +86,7 @@ This file defines the standards that procedure enforces.
 `casjaysdevdocker` repos are **applications** (gitea, opengist, super-productivity,
 ampache, aria2, …). They always build FROM the pre-built, multi-arch `casjaysdev/*` base
 images — never directly from upstream distro images. The bases themselves live in the
-separate `dockersrc` org (GitHub `dockersrc/{base}` → Docker Hub `casjaysdev/{base}`) —
-see the base specification (`DOCKERSRC.md`).
+separate `dockersrc` org (GitHub `dockersrc/{base}` → Docker Hub `casjaysdev/{base}`).
 
 ## Path Checks
 
@@ -489,6 +503,14 @@ Image `ENV`: `ENV`, `SHELL`, `PATH`, `TZ`, `TIMEZONE`, `LANG`, `TERM`,
 | `WWW_ROOT_DIR` | Web root (`/usr/local/share/httpd/default`) |
 | `DOCKER_ENTYPOINT_PORTS_WEB` / `DOCKER_ENTYPOINT_PORTS_SRV` | Ports passed to the entrypoint |
 | `DOCKER_ENTYPOINT_HEALTH_APPS` / `DOCKER_ENTYPOINT_HEALTH_ENDPOINTS` | Healthcheck targets |
+
+### Tool availability follows the selected base image
+
+Application images inherit tools from the selected `casjaysdev/*` base and from
+their own `ENV_PACKAGES`. Do not assume a tool is available in the final image
+because it exists in a build stage or in a different base image. Verify the
+selected base and final stage before claiming that a command is present in an
+application image.
 
 ## Legacy variable auto-migration
 

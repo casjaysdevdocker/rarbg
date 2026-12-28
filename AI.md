@@ -393,10 +393,44 @@ The first `RUN` block must have `; \` after the `echo` line so
 RUN set -e; \
   echo "Updating the system"; \
   export DEBIAN_FRONTEND=noninteractive; \
-  apt-get update && apt-get upgrade -yy && apt-get dist-upgrade -yy
+  apt-get update && apt-get upgrade -y && apt-get dist-upgrade -y
 ```
 
 Without the `; \` the export is a no-op and `apt-get` may prompt interactively.
+
+## Scripted package installation
+
+Package transactions in image builds must not wait for interactive input. Use the
+native manager's scripted options:
+
+| Manager | Install command |
+|---------|-----------------|
+| Debian or Ubuntu | `DEBIAN_FRONTEND=noninteractive apt-get -y install {packages}` |
+| DNF | `dnf -y install {packages}` |
+| YUM | `yum -y install {packages}` |
+| Arch Linux | `pacman --noconfirm -S --needed {packages}` |
+| Alpine | `apk add --no-cache {packages}` |
+
+Keep `DEBIAN_FRONTEND=noninteractive` scoped to the package-install command or
+build `RUN`; do not make it a runtime image `ENV`. Debian packages that need a
+non-default answer must have that answer preseeded with `debconf-set-selections`
+before installation. `dconf` is a separate settings database and does not replace
+Debian `debconf`.
+
+Alpine `apk` is noninteractive by default. If the image has `/etc/apk/interactive`
+and that enables prompts, use the noninteractive option supported by that apk
+version; current apk uses `--interactive=no`.
+
+The prompt flags do not guarantee clean package configuration files. The source
+tree and final image must contain no package-manager backup files, including
+`.rpmnew`, `.rpmsave`, `.rpmorig`, `.dpkg-new`, `.dpkg-old`, `.dpkg-dist`,
+`.dpkg-bak`, `.ucf-new`, `.ucf-old`, `.ucf-dist`, `.pacnew`, `.pacsave`,
+`.pacorig`, or `.apk-new`. Keep desired package configuration in repository-owned
+source files and avoid editing package-owned configuration before a package
+transaction. If a transaction creates a backup, inspect it, merge any required
+settings into the repository-owned configuration, validate the result, then
+remove the backup. The package and final-image checks must fail if any listed
+backup file remains; never delete one blindly.
 
 ## Template resolution order
 
